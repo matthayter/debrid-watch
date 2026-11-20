@@ -8,6 +8,29 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+/// The aria2 calls the app makes. [`Client`] talks to a real aria2;
+/// `crate::mock::aria2::MockAria2` stands in for it when `MOCK=true`.
+pub trait Api: Send + Sync {
+    /// Returns aria2's version. Doubles as a connection and secret check.
+    fn version(&self, endpoint: &Endpoint) -> Result<String, Error>;
+
+    /// Adds several downloads in one request. Each gets its own result: the
+    /// new download's GID, or why aria2 refused it.
+    fn add_uris(
+        &self,
+        endpoint: &Endpoint,
+        downloads: &[Download],
+    ) -> Result<Vec<Result<String, RpcError>>, Error>;
+
+    /// Fetches the status of several downloads in one request. A download
+    /// aria2 no longer knows about (for example after it restarted) gets an error.
+    fn statuses(
+        &self,
+        endpoint: &Endpoint,
+        gids: &[&str],
+    ) -> Result<Vec<Result<Status, RpcError>>, Error>;
+}
+
 pub struct Client {
     agent: ureq::Agent,
 }
@@ -70,9 +93,10 @@ impl Client {
             agent: config.into(),
         }
     }
+}
 
-    /// Returns aria2's version. Doubles as a connection and secret check.
-    pub fn version(&self, endpoint: &Endpoint) -> Result<String, Error> {
+impl Api for Client {
+    fn version(&self, endpoint: &Endpoint) -> Result<String, Error> {
         #[derive(Deserialize)]
         struct Version {
             version: String,
@@ -81,9 +105,8 @@ impl Client {
         Ok(v.version)
     }
 
-    /// Adds several downloads in one request (`system.multicall`). Each gets
-    /// its own result: the new download's GID, or why aria2 refused it.
-    pub fn add_uris(
+    /// Uses `system.multicall`, so it is one HTTP request.
+    fn add_uris(
         &self,
         endpoint: &Endpoint,
         downloads: &[Download],
@@ -98,9 +121,7 @@ impl Client {
         self.multicall(endpoint, calls)
     }
 
-    /// Fetches the status of several downloads in one request. A download
-    /// aria2 no longer knows about (for example after it restarted) gets an error.
-    pub fn statuses(
+    fn statuses(
         &self,
         endpoint: &Endpoint,
         gids: &[&str],
@@ -112,7 +133,9 @@ impl Client {
         let raw: Vec<Result<RawStatus, RpcError>> = self.multicall(endpoint, calls)?;
         Ok(raw.into_iter().map(|r| r.map(RawStatus::into_status)).collect())
     }
+}
 
+impl Client {
     fn call<T: DeserializeOwned>(
         &self,
         endpoint: &Endpoint,

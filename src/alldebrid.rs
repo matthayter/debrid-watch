@@ -9,6 +9,24 @@ use serde::de::DeserializeOwned;
 
 const BASE_URL: &str = "https://api.alldebrid.com";
 
+/// The AllDebrid calls the app makes. [`Client`] talks to the real API;
+/// `crate::mock::alldebrid::MockAllDebrid` stands in for it when `MOCK=true`.
+pub trait Api: Send + Sync {
+    /// Fetches the account behind `api_key`. Doubles as an API key check.
+    fn user(&self, api_key: &str) -> Result<User, Error>;
+
+    /// Lists all magnets on the account, in whatever order AllDebrid returns them.
+    fn magnets(&self, api_key: &str) -> Result<Vec<Magnet>, Error>;
+
+    /// Fetches the file lists of several magnets in one request. Each magnet
+    /// gets its own result, since AllDebrid can fail individual IDs.
+    fn magnet_files(&self, api_key: &str, ids: &[u64]) -> Result<Vec<(u64, FilesResult)>, Error>;
+
+    /// Turns an AllDebrid file link (`https://alldebrid.com/f/...`) into a
+    /// direct download URL. Direct URLs expire, so unlock just before use.
+    fn unlock_link(&self, api_key: &str, link: &str) -> Result<String, Error>;
+}
+
 pub struct Client {
     agent: ureq::Agent,
 }
@@ -26,9 +44,10 @@ impl Client {
             agent: config.into(),
         }
     }
+}
 
-    /// Fetches the account behind `api_key`. Doubles as an API key check.
-    pub fn user(&self, api_key: &str) -> Result<User, Error> {
+impl Api for Client {
+    fn user(&self, api_key: &str) -> Result<User, Error> {
         let response = self
             .agent
             .get(format!("{BASE_URL}/v4/user"))
@@ -38,8 +57,7 @@ impl Client {
         Ok(data.user)
     }
 
-    /// Lists all magnets on the account, in whatever order AllDebrid returns them.
-    pub fn magnets(&self, api_key: &str) -> Result<Vec<Magnet>, Error> {
+    fn magnets(&self, api_key: &str) -> Result<Vec<Magnet>, Error> {
         let response = self
             .agent
             .post(format!("{BASE_URL}/v4.1/magnet/status"))
@@ -49,9 +67,7 @@ impl Client {
         Ok(data.magnets.into_vec())
     }
 
-    /// Fetches the file lists of several magnets in one request. Each magnet
-    /// gets its own result, since AllDebrid can fail individual IDs.
-    pub fn magnet_files(
+    fn magnet_files(
         &self,
         api_key: &str,
         ids: &[u64],
@@ -67,12 +83,9 @@ impl Client {
         Ok(data.magnets.into_iter().map(FilesEntry::into_result).collect())
     }
 
-    /// Turns an AllDebrid file link (`https://alldebrid.com/f/...`) into a
-    /// direct download URL. Direct URLs expire, so unlock just before use.
-    ///
     /// If AllDebrid needs time to generate the link, this waits for it,
     /// checking every few seconds for up to about a minute.
-    pub fn unlock_link(&self, api_key: &str, link: &str) -> Result<String, Error> {
+    fn unlock_link(&self, api_key: &str, link: &str) -> Result<String, Error> {
         let response = self
             .agent
             .post(format!("{BASE_URL}/v4/link/unlock"))
@@ -85,7 +98,9 @@ impl Client {
             None => Err(api_error("NO_LINK", "AllDebrid returned no download link")),
         }
     }
+}
 
+impl Client {
     fn wait_for_delayed_link(&self, api_key: &str, id: u64) -> Result<String, Error> {
         // AllDebrid asks for at least 5 seconds between checks.
         const INTERVAL: Duration = Duration::from_secs(5);

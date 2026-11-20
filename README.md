@@ -28,6 +28,7 @@ cargo run
 | `DEBRID_WATCH_ARIA2_URL` | unset | aria2 JSON-RPC URL, e.g. `http://host:6800/jsonrpc`. It's checked at startup but kept even if aria2 can't be reached. |
 | `DEBRID_WATCH_ARIA2_SECRET` | unset | aria2's `--rpc-secret`, if it has one. |
 | `DEBRID_WATCH_SINCE` | startup time | Unix time from which magnets count as "new". `0` shows every magnet on the account, which is handy for testing. |
+| `MOCK` | unset | `true` (or `1`, `yes`) uses in-memory mocks of AllDebrid and aria2 instead of the real services, and logs every call to them. See [mock clients](#mock-mock-clients). |
 | `RUST_LOG` | `info` | Log level (`env_logger`). |
 
 The server has no authentication. Only bind it to a non-local address on a network you trust.
@@ -55,6 +56,7 @@ src/
   main.rs       startup, env vars, shared AppState
   alldebrid.rs  AllDebrid API client and response types
   aria2.rs      aria2 JSON-RPC client
+  mock/         in-memory AllDebrid and aria2 mocks, used when MOCK=true
   media.rs      file classification: works out each file's destination (pure, no I/O)
   web.rs        routes, handlers, and the view data handed to templates
 templates/
@@ -100,6 +102,16 @@ Blocking JSON-RPC over HTTP POST. When a secret is set, `token:<secret>` is put 
 | `statuses()` | `system.multicall` of `aria2.tellStatus` | Progress of several downloads in one request. aria2 sends numbers as strings; they're parsed to `u64`. |
 
 `system.multicall` returns one item per call: `[result]` on success, or an error object.
+
+#### `mock/`: mock clients
+
+Each client module defines an `Api` trait (`alldebrid::Api`, `aria2::Api`) with the methods above, and `AppState` holds a `Box<dyn …::Api>` for each. `main.rs` injects the real `Client`s, or, when `MOCK=true`, `mock::alldebrid::MockAllDebrid` and `mock::aria2::MockAria2`. Nothing else knows which it has.
+
+The mocks keep everything in memory and make no network requests. Every call is logged at `info` (target `debrid_watch::mock`) with its arguments and the answer. Without `ALLDEBRID_API_KEY` or `DEBRID_WATCH_ARIA2_URL`, mock mode starts with the key `mock-api-key` and the URL `http://mock-aria2.invalid:6800/jsonrpc`.
+
+- **AllDebrid mock**: 14 fixed magnets (`src/mock/alldebrid.rs`), enough for two Home pages. They include TV packs and episodes, movies with subtitles and samples, "other" files, a failed magnet (1007), one whose file list errors (1011), one whose links can't be unlocked (1008), and one whose downloads fail in aria2 (1009). Magnet 1013 is added at startup and finishes downloading a minute later; 1014 appears two minutes after startup. Both show on the Latest tab.
+- **aria2 mock**: each added download is `waiting` for 2 seconds, then `active`, then `complete` within about a minute; sizes and speeds are made up from the URL. Unknown GIDs return "not found", like after an aria2 restart.
+- The API key or aria2 secret `invalid` is rejected, to try the error paths.
 
 #### `media.rs`: classification
 

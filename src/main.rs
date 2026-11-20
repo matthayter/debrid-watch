@@ -1,6 +1,7 @@
 mod alldebrid;
 mod aria2;
 mod media;
+mod mock;
 mod web;
 
 use std::collections::HashMap;
@@ -13,8 +14,10 @@ use media::Classification;
 /// Everything the app knows lives here, in memory only; restarting the
 /// server clears it.
 pub struct AppState {
-    pub alldebrid: alldebrid::Client,
-    pub aria2: aria2::Client,
+    /// The real AllDebrid client, or a mock when `MOCK=true`.
+    pub alldebrid: Box<dyn alldebrid::Api>,
+    /// The real aria2 client, or a mock when `MOCK=true`.
+    pub aria2: Box<dyn aria2::Api>,
     pub settings: Mutex<Settings>,
     /// Unix time from which magnets count as new (normally the startup time).
     pub since: i64,
@@ -90,9 +93,17 @@ fn main() {
         Err(_) => unix_now(),
     };
 
-    let alldebrid = alldebrid::Client::new();
-    let aria2 = aria2::Client::new();
-    let settings = initial_settings(&alldebrid, &aria2);
+    let mock = env_flag("MOCK");
+    let (alldebrid, aria2): (Box<dyn alldebrid::Api>, Box<dyn aria2::Api>) = if mock {
+        log::warn!("MOCK is set: using mock AllDebrid and aria2; no real requests are made");
+        (
+            Box::new(mock::alldebrid::MockAllDebrid::new()),
+            Box::new(mock::aria2::MockAria2::new()),
+        )
+    } else {
+        (Box::new(alldebrid::Client::new()), Box::new(aria2::Client::new()))
+    };
+    let settings = initial_settings(alldebrid.as_ref(), aria2.as_ref(), mock);
 
     let state = Arc::new(AppState {
         alldebrid,
@@ -147,9 +158,20 @@ fn env_var(name: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
+/// Whether an env var is set to `true`, `1` or `yes` (any case).
+fn env_flag(name: &str) -> bool {
+    env_var(name).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
+}
+
 /// Starting settings, taken from the environment. Anything set here can
-/// still be changed on the Settings page while the server runs.
-fn initial_settings(alldebrid: &alldebrid::Client, aria2: &aria2::Client) -> Settings {
+/// still be changed on the Settings page while the server runs. When
+/// mocking, a missing API key and aria2 URL get mock values, so the app
+/// works straight away.
+fn initial_settings(alldebrid: &dyn alldebrid::Api, aria2: &dyn aria2::Api, mock: bool) -> Settings {
+    let mock_default = |value: Option<String>, default: &str| match value {
+        None if mock => Some(default.to_string()),
+        value => value,
+    };
     let mut settings = Settings {
         alldebrid_api_key: None,
         alldebrid_username: None,
@@ -160,7 +182,7 @@ fn initial_settings(alldebrid: &alldebrid::Client, aria2: &aria2::Client) -> Set
         aria2_secret: env_var("DEBRID_WATCH_ARIA2_SECRET"),
     };
 
-    if let Some(url) = env_var("DEBRID_WATCH_ARIA2_URL") {
+    if let Some(url) = mock_default(env_var("DEBRID_WATCH_ARIA2_URL"), mock::ARIA2_URL) {
         match normalize_aria2_url(&url) {
             Ok(url) => settings.aria2_url = Some(url),
             Err(e) => log::warn!("ignoring DEBRID_WATCH_ARIA2_URL: {e}"),
@@ -174,7 +196,7 @@ fn initial_settings(alldebrid: &alldebrid::Client, aria2: &aria2::Client) -> Set
         }
     }
 
-    let Some(key) = env_var("ALLDEBRID_API_KEY") else {
+    let Some(key) = mock_default(env_var("ALLDEBRID_API_KEY"), mock::API_KEY) else {
         return settings;
     };
 
