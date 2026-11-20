@@ -28,7 +28,9 @@
             pkgs.cargo
             pkgs.clippy
             pkgs.pkg-config
+            pkgs.rust-analyzer
           ];
+          RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };
       });
     };
