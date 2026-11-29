@@ -10,6 +10,11 @@ Everything is held in memory. Restarting the server clears the settings, cached 
 nix develop            # dev shell with rustc and cargo (see flake.nix)
 cargo run              # serves http://127.0.0.1:3000
 ```
+Or with mocks:
+
+```
+MOCK=true cargo run              # serves http://127.0.0.1:3000
+```
 
 Set the AllDebrid API key and the aria2 RPC URL on the Settings page, or pass them at startup:
 

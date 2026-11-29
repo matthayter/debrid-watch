@@ -78,9 +78,9 @@
           <div class="notice error">Not sent: {{ e }}</div>
         {% endif %}
         {% if aria2_configured %}
-          <form method="post" action="/magnets/{{ m.id }}/send" class="send-form">
+          <form method="post" action="/magnets/{{ m.id }}/send" class="send-form" id="send-{{ m.id }}" >
             <input type="hidden" name="back" value="{{ back }}">
-            <button type="submit">Send {{ m.send_count }} file{% if m.send_count != 1 %}s{% endif %} to aria2</button>
+            <button type="submit">Send {{ m.send_count }} file(s) to aria2</button>
             <span class="hint">Check the destinations first. Each link is unlocked on AllDebrid, then added to aria2.</span>
           </form>
         {% else %}
@@ -101,7 +101,12 @@
           </tr>
           {% else %}
           <tr>
-            <td class="name">{{ f.path }}</td>
+            <td class="name">
+              <label class="pick">
+                <input type="checkbox" name="file" value="{{ f.key }}" form="send-{{ m.id }}" {% if f.excluded.is_none() %} checked {% endif %}>
+                {{ f.path }}
+              </label>
+            </td>
             <td class="num">{{ f.size }}</td>
             <td class="name">
               {% if let Some(dir) = f.dest_dir %}<code>{{ dir }}/</code>{% endif %}
@@ -142,6 +147,20 @@
         hint.textContent = `Couldn't reach the server (${err.message}). Reload to see whether it was sent.`;
       }
     });
+    document.addEventListener("change", (e) => {
+      const box = e.target;
+      if (!box.matches?.('input[type=checkbox][name=file]')) return;
+
+      const form = box.form; // Form is set on the checkbox input element - this is the form for the whole magnet.
+      if (form == null) return; // On sent, torrents, or aria2 not configured etc, the form will not exist; bail.
+      // How many files are going to be sent?
+      const nFiles = [...form.elements].filter((el) => el.name == "file" && el.checked).length;
+      // Show how many files on the button
+      const sendButton = form.querySelector("button")
+      sendButton.textContent = `Send ${nFiles} file(s) to aria2`;
+      sendButton.disabled = nFiles == 0;
+    });
   </script>
+
 {% endif %}
 {% endblock %}

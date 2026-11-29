@@ -91,6 +91,14 @@ pub fn clean_name_override(input: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+pub fn keep_selected(c: &mut Classification, selected: &HashSet<String>) {
+    for p in &mut c.files {
+        if matches!(p.decision, Decision::Include { .. }) && !selected.contains(&p.file.path) {
+            p.decision = Decision::Exclude { reason: "unchecked" };
+        }
+    }
+}
+
 // ---------- Per-file facts ----------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

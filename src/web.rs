@@ -1,13 +1,13 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use askama::Template;
-use rouille::{Request, Response, post_input, router};
+use rouille::{Request, Response, post_input, router, assert_or_400};
 
 use crate::alldebrid::{Magnet, MagnetFile};
 use crate::aria2::{self, Download};
-use crate::media::{self, Classification, Decision, Kind};
+use crate::media::{self, Classification, Decision, Kind, keep_selected};
 use crate::{
     AppState, CachedFiles, SendState, SentMagnet, Settings, normalize_aria2_url, normalize_prefix,
     unix_now,
@@ -152,6 +152,8 @@ struct MediaName {
 struct FileRow {
     /// Path inside the torrent, without the top folder when that's just the magnet name.
     path: String,
+    // Used for refering to this file when sending a form with the list of files to download.
+    key: String,
     size: String,
     dest_dir: Option<String>,
     /// New file name, when it differs from the original.
@@ -415,7 +417,8 @@ impl MagnetCard {
                     .unwrap_or(&planned.file.path)
                     .to_string();
                 let mut row = FileRow {
-                    path,
+                    path: path,
+                    key: planned.file.path.clone(),
                     size: format_size(planned.file.size),
                     dest_dir: None,
                     renamed_to: None,
@@ -577,8 +580,21 @@ fn set_name(request: &Request, state: &AppState, id: u64) -> Response {
 
 /// Sends a magnet's included files to aria2, once.
 fn send_magnet(request: &Request, state: &AppState, id: u64) -> Response {
-    let form = post_input!(request, { back: Option<String> }).ok();
-    let back = back_to_card(form.and_then(|f| f.back).as_deref(), id);
+    let form_maybe = post_input!(request, { back: Option<String>, file: Vec<String> });
+    let form = match form_maybe {
+        Ok(r) => r,
+        Err(error) =>
+            return Response::text(error.to_string()).with_status_code(400),
+    };
+
+    assert_or_400!(form.file.len() > 0);
+    if form.file.len() <= 0 {
+        return Response::text("No files listed.").with_status_code(400);
+    }
+
+
+    // 'form.file' is a vec with the keys of each FileRow.
+    let back = back_to_card(form.back.as_deref(), id);
 
     // Claim the magnet, so a double click or a second tab can't send it twice.
     {
@@ -591,7 +607,7 @@ fn send_magnet(request: &Request, state: &AppState, id: u64) -> Response {
     }
 
     let s = settings(state).clone();
-    let outcome = match send_files(state, &s, id) {
+    let outcome = match send_files(state, &s, id, &form.file) {
         Ok(sent) => SendState::Sent(sent),
         Err(error) => {
             log::warn!("magnet {id}: not sent: {error}");
@@ -604,7 +620,7 @@ fn send_magnet(request: &Request, state: &AppState, id: u64) -> Response {
 
 /// Unlocks the links of the included files and adds them to aria2. If any
 /// link can't be unlocked, or aria2 can't be reached, nothing is sent.
-fn send_files(state: &AppState, s: &Settings, id: u64) -> Result<SentMagnet, String> {
+fn send_files(state: &AppState, s: &Settings, id: u64, files: &Vec<String>) -> Result<SentMagnet, String> {
     let key = s
         .alldebrid_api_key
         .as_deref()
@@ -614,7 +630,7 @@ fn send_files(state: &AppState, s: &Settings, id: u64) -> Result<SentMagnet, Str
         .ok_or("The aria2 RPC URL isn't set. Add it in Settings.")?;
 
     // Classify again, so what's sent matches what the page showed.
-    let classification = {
+    let mut classification = {
         let cache = lock(&state.files);
         let cached = cache
             .get(&id)
@@ -626,6 +642,9 @@ fn send_files(state: &AppState, s: &Settings, id: u64) -> Result<SentMagnet, Str
     if !matches!(classification.kind, Kind::Tv | Kind::Movie) {
         return Err("Only TV and movie magnets can be sent.".to_string());
     }
+    let selected_files_as_hash: HashSet<String> = files.iter().cloned().collect();
+    keep_selected(&mut classification, &selected_files_as_hash);
+
     let included: Vec<(&MagnetFile, &str, &str)> = classification
         .files
         .iter()
@@ -637,6 +656,7 @@ fn send_files(state: &AppState, s: &Settings, id: u64) -> Result<SentMagnet, Str
             Decision::Exclude { .. } => None,
         })
         .collect();
+
     if included.is_empty() {
         return Err("No files are included.".to_string());
     }
