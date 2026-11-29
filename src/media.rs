@@ -91,7 +91,9 @@ pub fn clean_name_override(input: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-pub fn keep_selected(c: &mut Classification, selected: &HashSet<String>) {
+/// Excludes each included file whose path isn't in `selected` (the files
+/// ticked on the page). Files the classifier excluded stay excluded.
+pub fn keep_selected(c: &mut Classification, selected: &[String]) {
     for p in &mut c.files {
         if matches!(p.decision, Decision::Include { .. }) && !selected.contains(&p.file.path) {
             p.decision = Decision::Exclude { reason: "unchecked" };
@@ -744,5 +746,47 @@ mod tests {
         let name = "Clip.1920x1080.mp4";
         let c = plan(name, &files(&[name]), PREFIX);
         assert_eq!(c.kind, Kind::Movie);
+    }
+
+    /// Each file's exclusion reason, or `None` when it's included.
+    fn exclusions(c: &Classification) -> Vec<Option<&'static str>> {
+        c.files
+            .iter()
+            .map(|p| match p.decision {
+                Decision::Include { .. } => None,
+                Decision::Exclude { reason } => Some(reason),
+            })
+            .collect()
+    }
+
+    const PACK: [&str; 3] = [
+        "pack/Show.S01E01.mkv",
+        "pack/Show.S01E02.mkv",
+        "pack/Show.S01E01.sample.mkv",
+    ];
+
+    #[test]
+    fn keep_selected_excludes_unticked_files() {
+        let mut c = plan("pack", &files(&PACK), PREFIX);
+        assert_eq!(exclusions(&c), [None, None, Some("sample")]);
+        keep_selected(&mut c, &["pack/Show.S01E02.mkv".to_string()]);
+        assert_eq!(exclusions(&c), [Some("unchecked"), None, Some("sample")]);
+    }
+
+    #[test]
+    fn keep_selected_cannot_include_an_excluded_file() {
+        let mut c = plan("pack", &files(&PACK), PREFIX);
+        keep_selected(&mut c, &["pack/Show.S01E01.sample.mkv".to_string()]);
+        assert_eq!(
+            exclusions(&c),
+            [Some("unchecked"), Some("unchecked"), Some("sample")]
+        );
+    }
+
+    #[test]
+    fn keep_selected_with_nothing_ticked_excludes_everything() {
+        let mut c = plan("pack", &files(&PACK), PREFIX);
+        keep_selected(&mut c, &[]);
+        assert!(exclusions(&c).iter().all(Option::is_some));
     }
 }

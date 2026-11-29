@@ -87,6 +87,8 @@
           <div class="hint"><a href="/settings">Set the aria2 RPC URL in Settings</a> to download these files.</div>
         {% endif %}
       {% endif %}
+      {# Checkboxes only where the send form above is shown. #}
+      {% let pickable = aria2_configured && m.sendable && !m.sending && m.sent.is_none() %}
       <table class="files">
         <thead>
           <tr><th>File</th><th class="num">Size</th><th>Destination</th></tr>
@@ -102,10 +104,14 @@
           {% else %}
           <tr>
             <td class="name">
+              {% if pickable %}
               <label class="pick">
-                <input type="checkbox" name="file" value="{{ f.key }}" form="send-{{ m.id }}" {% if f.excluded.is_none() %} checked {% endif %}>
+                <input type="checkbox" name="file" value="{{ f.key }}" form="send-{{ m.id }}" checked>
                 {{ f.path }}
               </label>
+              {% else %}
+              {{ f.path }}
+              {% endif %}
             </td>
             <td class="num">{{ f.size }}</td>
             <td class="name">
@@ -133,13 +139,21 @@
       const card = form.closest(".magnet");
       const button = form.querySelector("button");
       const hint = form.querySelector(".hint");
+      const label = button.textContent;
       button.disabled = true;
       button.textContent = "Sending…";
       hint.textContent = "Unlocking links and adding them to aria2. This can take a while for big packs.";
       try {
         const body = new URLSearchParams(new FormData(form));
         const res = await fetch(form.action, { method: "POST", body });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          // The server answered but refused the form; say why rather than blaming the network.
+          const reason = (await res.text()).trim() || `HTTP ${res.status}`;
+          hint.textContent = `Not sent: ${reason}`;
+          button.textContent = label;
+          button.disabled = false;
+          return;
+        }
         const page = new DOMParser().parseFromString(await res.text(), "text/html");
         const fresh = page.getElementById(card.id);
         if (fresh) card.replaceWith(fresh); else location.reload();
@@ -152,7 +166,7 @@
       if (!box.matches?.('input[type=checkbox][name=file]')) return;
 
       const form = box.form; // Form is set on the checkbox input element - this is the form for the whole magnet.
-      if (form == null) return; // On sent, torrents, or aria2 not configured etc, the form will not exist; bail.
+      if (form == null) return; // Checkboxes only render with a send form, but be safe.
       // How many files are going to be sent?
       const nFiles = [...form.elements].filter((el) => el.name == "file" && el.checked).length;
       // Show how many files on the button
