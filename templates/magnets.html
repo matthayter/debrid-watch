@@ -96,7 +96,18 @@
       {% let pickable = aria2_configured && m.sendable && !m.sending && m.sent.is_none() %}
       <table class="files">
         <thead>
-          <tr><th>File</th><th class="num">Size</th><th>Destination</th></tr>
+          <tr>
+            <th>
+              File
+              {% if pickable %}
+              <span class="pick-all" data-form="send-{{ m.id }}">
+                <button type="button" data-pick="all">All</button>
+                <button type="button" data-pick="none">None</button>
+              </span>
+              {% endif %}
+            </th>
+            <th class="num">Size</th><th>Destination</th>
+          </tr>
         </thead>
         <tbody>
           {% for f in m.files %}
@@ -166,18 +177,31 @@
         hint.textContent = `Couldn't reach the server (${err.message}). Reload to see whether it was sent.`;
       }
     });
+    // Show how many files will be sent on the button, and disable it when none are picked.
+    function updateSendButton(form) {
+      const nFiles = [...form.elements].filter((el) => el.name == "file" && el.checked).length;
+      const sendButton = form.querySelector("button");
+      sendButton.textContent = `Send ${nFiles} file(s) to aria2`;
+      sendButton.disabled = nFiles == 0;
+    }
     document.addEventListener("change", (e) => {
       const box = e.target;
       if (!box.matches?.('input[type=checkbox][name=file]')) return;
-
-      const form = box.form; // Form is set on the checkbox input element - this is the form for the whole magnet.
-      if (form == null) return; // Checkboxes only render with a send form, but be safe.
-      // How many files are going to be sent?
-      const nFiles = [...form.elements].filter((el) => el.name == "file" && el.checked).length;
-      // Show how many files on the button
-      const sendButton = form.querySelector("button")
-      sendButton.textContent = `Send ${nFiles} file(s) to aria2`;
-      sendButton.disabled = nFiles == 0;
+      // The checkbox's form attribute points at the magnet's send form.
+      if (box.form) updateSendButton(box.form);
+    });
+    // All / None buttons above each file list. They need JS, so they start hidden.
+    document.documentElement.classList.add("js");
+    document.addEventListener("click", (e) => {
+      const button = e.target.closest("[data-pick]");
+      if (!button) return;
+      const form = document.getElementById(button.closest(".pick-all").dataset.form);
+      if (!form) return;
+      const checked = button.dataset.pick == "all";
+      for (const el of form.elements) {
+        if (el.name == "file") el.checked = checked;
+      }
+      updateSendButton(form);
     });
   </script>
 
