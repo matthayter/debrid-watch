@@ -73,6 +73,11 @@
         <div class="notice pending">Sending to aria2… Reload to see when it's done.</div>
       {% else if let Some(summary) = m.sent %}
         <div class="notice ok">{{ summary }}</div>
+        <form method="post" action="/magnets/{{ m.id }}/reset">
+          <input type="hidden" name="back" value="{{ back }}">
+          <button type="submit" class="secondary">Reset</button>
+          <span class="hint">Forget this send so you can pick files and send again. Downloads already in aria2 keep going.</span>
+        </form>
       {% else if m.sendable %}
         {% if let Some(e) = m.send_error %}
           <div class="notice error">Not sent: {{ e }}</div>

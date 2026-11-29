@@ -32,6 +32,7 @@ pub fn handle(request: &Request, state: &AppState) -> Response {
         (POST) ["/settings"] => { save_settings(request, state) },
         (POST) ["/magnets/{id}/name", id: u64] => { set_name(request, state, id) },
         (POST) ["/magnets/{id}/send", id: u64] => { send_magnet(request, state, id) },
+        (POST) ["/magnets/{id}/reset", id: u64] => { reset_send(request, state, id) },
         _ => Response::empty_404()
     )
 }
@@ -578,7 +579,7 @@ fn set_name(request: &Request, state: &AppState, id: u64) -> Response {
 
 // ---------- Sending to aria2 ----------
 
-/// Sends a magnet's included files to aria2, once.
+/// Sends a magnet's selected files to aria2, once until the send is reset.
 fn send_magnet(request: &Request, state: &AppState, id: u64) -> Response {
     // `file` holds the `key` of each ticked FileRow. With none ticked it's
     // empty, and send_files records "No files are selected." on the card.
@@ -608,6 +609,21 @@ fn send_magnet(request: &Request, state: &AppState, id: u64) -> Response {
     };
     lock(&state.sends).insert(id, outcome);
     back
+}
+
+/// Forgets that a magnet was sent, so its card shows the send form again and
+/// it can be sent again. Downloads already in aria2 are left alone. A send
+/// that's still running is left to finish.
+fn reset_send(request: &Request, state: &AppState, id: u64) -> Response {
+    let form = post_input!(request, { back: Option<String> }).ok();
+    let mut sends = lock(&state.sends);
+    if matches!(sends.get(&id), Some(SendState::Sending)) {
+        log::info!("magnet {id}: not reset, a send is still running");
+    } else if sends.remove(&id).is_some() {
+        log::info!("magnet {id}: send reset");
+    }
+    drop(sends);
+    back_to_card(form.and_then(|f| f.back).as_deref(), id)
 }
 
 /// Unlocks the links of the included files and adds them to aria2. If any

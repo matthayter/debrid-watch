@@ -79,7 +79,7 @@ templates/
 - `since: i64`: magnets with `uploadDate >= since` count as new and show on the Latest tab.
 - `files: Mutex<HashMap<magnet id, CachedFiles>>`: the file-list cache (the magnet's name and its `Vec<MagnetFile>`). Each ready magnet's list is fetched only once.
 - `name_overrides: Mutex<HashMap<magnet id, String>>`: show names or movie titles set by the user.
-- `sends: Mutex<HashMap<magnet id, SendState>>`: magnets sent to aria2. `Sending` while a request is unlocking and adding; `Failed { error }` if nothing was added (it can be retried); `Sent(SentMagnet)` once added, holding the classification as it was when sent and each file's aria2 GID (or why aria2 refused it).
+- `sends: Mutex<HashMap<magnet id, SendState>>`: magnets sent to aria2. `Sending` while a request is unlocking and adding; `Failed { error }` if nothing was added (it can be retried); `Sent(SentMagnet)` once added (until reset), holding the classification as it was when sent and each file's aria2 GID (or why aria2 refused it).
 
 The locks are held briefly, and never during an HTTP call to AllDebrid or aria2. A poisoned lock is recovered rather than unwrapped, since a half-finished update can't leave this state inconsistent.
 
@@ -145,7 +145,7 @@ Everything in this module is a pure function covered by unit tests, many of them
 
 #### `web.rs`: request flow
 
-Routes: `GET /` (every magnet, 10 per page, `?page=N`), `GET /latest` (magnets added since `since`), `GET /settings`, `POST /settings` (with `action` set to `save_key`, `remove_key`, `save_prefix`, `save_aria2` or `remove_aria2`), `POST /magnets/{id}/name` (with `action` set to `save` or `reset`), and `POST /magnets/{id}/send`. Every POST redirects afterwards (303), so reloading a page never re-submits a form.
+Routes: `GET /` (every magnet, 10 per page, `?page=N`), `GET /latest` (magnets added since `since`), `GET /settings`, `POST /settings` (with `action` set to `save_key`, `remove_key`, `save_prefix`, `save_aria2` or `remove_aria2`), `POST /magnets/{id}/name` (with `action` set to `save` or `reset`), `POST /magnets/{id}/send` and `POST /magnets/{id}/reset`. Every POST redirects afterwards (303), so reloading a page never re-submits a form.
 
 `GET /` and `GET /latest` work like this:
 
@@ -160,7 +160,7 @@ Classification runs again on every render (it's cheap), so a change to the prefi
 `POST /magnets/{id}/send` works like this:
 
 1. Mark the magnet `Sending`, unless it's already `Sending` or `Sent`, so a double click or a second tab can't send it twice.
-2. Classify the cached files again with the current prefix and name, as the page showed them. Only TV and movies are sent, and only `Decision::Include` files.
+2. Classify the cached files again with the current prefix and name, as the page showed them. Only TV and movies are sent, and only `Decision::Include` files that were ticked (the form's `file` fields; `media::keep_selected` excludes the rest as "unchecked").
 3. Check aria2 with `aria2.getVersion`, so a wrong URL or secret doesn't use up unlock requests.
 4. Unlock each file's link, 100 ms apart to stay under AllDebrid's rate limit. If any unlock fails, stop and send nothing.
 5. Add them all to aria2 in one `system.multicall`.
@@ -169,6 +169,8 @@ Classification runs again on every render (it's cheap), so a change to the prefi
 The Send button is a plain form, so it works without JavaScript. A small script in `magnets.html` posts it with `fetch` instead: the button shows "Sending…" while the request runs, and the rest of the page stays usable. `fetch` follows the redirect, so the response is the updated page. The script takes this magnet's card from it and swaps it in, so other cards keep whatever was typed in them. If the request fails, the card says so and asks you to reload.
 
 Once sent, the card hides the name form, since a new name couldn't change where the files are going.
+
+A sent card has a Reset button (`POST /magnets/{id}/reset`). It removes the magnet's `sends` entry, so the card goes back to showing its file checkboxes and Send button, and any files can be sent again. It doesn't touch aria2: downloads already added keep going, and nothing keeps track of what was sent before the reset. A magnet that's still `Sending` isn't reset.
 
 The Settings page checks the aria2 connection each time it loads and shows the version or the error.
 

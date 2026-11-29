@@ -64,7 +64,8 @@ pub enum SendState {
     /// Nothing was added to aria2 (a link couldn't be unlocked, or aria2
     /// couldn't be reached). It can be tried again.
     Failed { error: String },
-    /// The included files were handed to aria2. Never sent again.
+    /// The selected files were handed to aria2. Not sent again unless the
+    /// user resets it, which removes this entry.
     Sent(SentMagnet),
 }
 
