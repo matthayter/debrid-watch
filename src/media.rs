@@ -3,9 +3,12 @@
 //!
 //! - TV:     `{prefix}/tv/{Show}/Season_{NN}/{file}`
 //! - Movie:  `{prefix}/movies/{Title (Year)}/{file}`
+//! - Music:  `{prefix}/music/{Album}/{path inside the magnet's folder}`
 //! - Other:  `{prefix}/other/{original path}`
 //!
 //! For TV and movies, files that aren't video or subtitles are excluded.
+//! For music, files that aren't audio, cover art, cue sheets or lyrics are
+//! excluded.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
@@ -18,6 +21,7 @@ use crate::alldebrid::MagnetFile;
 pub enum Kind {
     Tv,
     Movie,
+    Music,
     Other,
 }
 
@@ -26,6 +30,7 @@ impl Kind {
         match self {
             Kind::Tv => "TV",
             Kind::Movie => "Movie",
+            Kind::Music => "Music",
             Kind::Other => "Other",
         }
     }
@@ -46,14 +51,15 @@ pub struct PlannedFile {
 #[derive(Debug, Clone)]
 pub struct Classification {
     pub kind: Kind,
-    /// Show name (TV) or movie title (movie) worked out from the names.
-    /// `None` for other.
+    /// Show name (TV), movie title (movie) or album folder name (music)
+    /// worked out from the names. `None` for other.
     pub detected_name: Option<String>,
     pub files: Vec<PlannedFile>,
 }
 
 /// Works out destinations for a magnet's files. `name_override` replaces
-/// the detected show name or movie title; it's ignored for other files.
+/// the detected show name, movie title or album folder name; it's ignored
+/// for other files.
 pub fn classify(
     magnet_name: &str,
     files: &[MagnetFile],
@@ -72,6 +78,8 @@ pub fn classify(
         .any(|i| i.file_type == FileType::Video && !i.sample)
     {
         classify_movie(magnet_name, &infos, prefix, name_override)
+    } else if is_music(&infos) {
+        classify_music(magnet_name, &infos, prefix, name_override)
     } else {
         classify_other(&infos, prefix)
     }
@@ -107,6 +115,9 @@ pub fn keep_selected(c: &mut Classification, selected: &[String]) {
 enum FileType {
     Video,
     Subtitle,
+    Audio,
+    /// Cover art, cue sheets and lyrics that go with music.
+    MusicExtra,
     Other,
 }
 
@@ -114,6 +125,10 @@ const VIDEO_EXTS: &[&str] = &[
     "mkv", "mp4", "avi", "m4v", "mov", "wmv", "mpg", "mpeg", "ts", "m2ts", "webm",
 ];
 const SUBTITLE_EXTS: &[&str] = &["srt", "ass", "ssa", "sub", "idx", "vtt", "sup"];
+const AUDIO_EXTS: &[&str] = &[
+    "mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav", "wma", "alac", "ape", "wv", "aiff",
+];
+const MUSIC_EXTRA_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "cue", "lrc"];
 
 struct FileInfo<'a> {
     file: &'a MagnetFile,
@@ -143,6 +158,10 @@ impl<'a> FileInfo<'a> {
             FileType::Video
         } else if SUBTITLE_EXTS.contains(&ext.as_str()) {
             FileType::Subtitle
+        } else if AUDIO_EXTS.contains(&ext.as_str()) {
+            FileType::Audio
+        } else if MUSIC_EXTRA_EXTS.contains(&ext.as_str()) {
+            FileType::MusicExtra
         } else {
             FileType::Other
         };
@@ -283,7 +302,99 @@ fn movie_title(release: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
+/// Audio details that follow an album name; everything from here on is dropped.
+static AUDIO_INFO_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)[\[(]?\b(?:mp3|flac|aac|m4a|ogg|opus|alac|wav|ape|\d{2,4}\s?kbps|v0|vbr|cbr|lossless|(?:16|24)[- ]?bits?)\b",
+    )
+    .unwrap()
+});
+
+/// Gets an album folder name such as `Artist - Album (2021)` from a release
+/// name such as `Artist - Album (2021) Mp3 320kbps [PMEDIA]`.
+fn album_name(release: &str) -> Option<String> {
+    let (stem, ext) = split_ext(release);
+    let release = if AUDIO_EXTS.contains(&ext.as_str()) {
+        stem
+    } else {
+        release
+    };
+    let release = LEADING_TAGS_RE.replace(release, "");
+    let cut = match AUDIO_INFO_RE.find(&release) {
+        Some(m) => &release[..m.start()],
+        None => &release[..],
+    };
+    // Dots are only separators when there are no spaces (`Artist.-.Album`);
+    // otherwise keep them, as in `Come Back...Be Here`.
+    let name = if cut.contains(' ') {
+        cut.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        tidy(cut)
+    };
+    let name = name
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '[' | '(' | '{' | '.'))
+        .to_string();
+    (!name.is_empty()).then_some(name)
+}
+
 // ---------- Classifiers ----------
+
+/// Music when audio makes up most of the magnet by size, so a game or video
+/// that comes with a soundtrack isn't counted.
+fn is_music(infos: &[FileInfo]) -> bool {
+    let total: u64 = infos.iter().map(|i| i.file.size).sum();
+    let audio: u64 = infos
+        .iter()
+        .filter(|i| i.file_type == FileType::Audio)
+        .map(|i| i.file.size)
+        .sum();
+    audio > 0 && audio * 2 > total
+}
+
+fn classify_music(
+    magnet_name: &str,
+    infos: &[FileInfo],
+    prefix: &str,
+    name_override: Option<&str>,
+) -> Classification {
+    let detected_album = album_name(magnet_name).unwrap_or_else(|| "Unknown album".to_string());
+    let album = name_override.unwrap_or(&detected_album);
+
+    // The magnet's own top folder is replaced by the album folder; any
+    // folders inside it (per-disc or per-album) are kept.
+    let top = infos.first().and_then(|i| i.dirs.first()).copied();
+    let top = top.filter(|t| infos.iter().all(|i| i.dirs.first() == Some(t)));
+
+    let files = infos
+        .iter()
+        .map(|info| {
+            let decision = match info.file_type {
+                FileType::Audio | FileType::MusicExtra => {
+                    let inner = if top.is_some() { &info.dirs[1..] } else { &info.dirs[..] };
+                    let mut dest_dir = format!("{prefix}/music/{album}");
+                    for dir in inner {
+                        dest_dir.push('/');
+                        dest_dir.push_str(dir);
+                    }
+                    Decision::Include {
+                        dest_dir,
+                        file_name: info.name.to_string(),
+                    }
+                }
+                _ => Decision::Exclude {
+                    reason: "not audio or cover art",
+                },
+            };
+            planned(info, decision)
+        })
+        .collect();
+
+    Classification {
+        kind: Kind::Music,
+        detected_name: Some(detected_album),
+        files,
+    }
+}
 
 fn classify_tv(
     magnet_name: &str,
@@ -344,7 +455,7 @@ fn classify_tv(
                         reason: "subtitle not matched to an episode",
                     },
                 },
-                (FileType::Other, _) => Decision::Exclude {
+                (FileType::Audio | FileType::MusicExtra | FileType::Other, _) => Decision::Exclude {
                     reason: "not video or subtitle",
                 },
             };
@@ -400,7 +511,7 @@ fn classify_movie(
                         file_name,
                     }
                 }
-                FileType::Other => Decision::Exclude {
+                FileType::Audio | FileType::MusicExtra | FileType::Other => Decision::Exclude {
                     reason: "not video or subtitle",
                 },
             };
@@ -733,6 +844,74 @@ mod tests {
                 "/downloads/other/ubuntu-24.10/docs/README.txt",
             ]
         );
+    }
+
+    #[test]
+    fn album_goes_to_music() {
+        let folder = "Taylor Swift - Red (Taylor's Version) (2021) Mp3 320kbps [PMEDIA] ⭐️";
+        let mut fs = files(&[
+            &format!("{folder}/01. State Of Grace (Taylor's Version).mp3"),
+            &format!("{folder}/18. Come Back...Be Here (Taylor's Version).mp3"),
+            &format!("{folder}/Taylor Swift - Red (Taylor's Version).jpg"),
+            &format!("{folder}/torrent info.txt"),
+        ]);
+        fs[0].size = 12_000_000;
+        fs[1].size = 9_000_000;
+        let c = plan(folder, &fs, PREFIX);
+        assert_eq!(c.kind, Kind::Music);
+        assert_eq!(
+            c.detected_name.as_deref(),
+            Some("Taylor Swift - Red (Taylor's Version) (2021)")
+        );
+        let dir = "/downloads/music/Taylor Swift - Red (Taylor's Version) (2021)";
+        assert_eq!(
+            dests(&c),
+            [
+                format!("{dir}/01. State Of Grace (Taylor's Version).mp3"),
+                format!("{dir}/18. Come Back...Be Here (Taylor's Version).mp3"),
+                format!("{dir}/Taylor Swift - Red (Taylor's Version).jpg"),
+                "EXCLUDED: not audio or cover art".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn music_pack_keeps_inner_folders() {
+        let folder = "[멜론] 2022년 1월 15일 TOP100 (320Kbps) 신곡포함 풀팩";
+        let c = plan(
+            folder,
+            &files(&[
+                &format!("{folder}/001 아이유 - 겨울잠.mp3"),
+                &format!("{folder}/January newsong/GOT the beat - Step Back/01. Step Back.mp3"),
+                &format!("{folder}/January newsong/GOT the beat - Step Back/cover.jpg"),
+            ]),
+            PREFIX,
+        );
+        assert_eq!(c.kind, Kind::Music);
+        let dir = "/downloads/music/2022년 1월 15일 TOP100";
+        assert_eq!(
+            dests(&c),
+            [
+                format!("{dir}/001 아이유 - 겨울잠.mp3"),
+                format!("{dir}/January newsong/GOT the beat - Step Back/01. Step Back.mp3"),
+                format!("{dir}/January newsong/GOT the beat - Step Back/cover.jpg"),
+            ]
+        );
+    }
+
+    #[test]
+    fn music_name_override_and_single_file() {
+        let c = classify("Artist.-.Song.2020.FLAC.flac", &files(&["Artist.-.Song.2020.FLAC.flac"]), PREFIX, None);
+        assert_eq!(c.detected_name.as_deref(), Some("Artist - Song 2020"));
+        let c = classify("track.mp3", &files(&["track.mp3"]), PREFIX, Some("Mix"));
+        assert_eq!(dests(&c), ["/downloads/music/Mix/track.mp3"]);
+    }
+
+    #[test]
+    fn soundtrack_with_a_bigger_game_is_not_music() {
+        let mut fs = files(&["Game/game.bin", "Game/OST/01.mp3"]);
+        fs[0].size = 10_000_000;
+        assert_eq!(plan("Game", &fs, PREFIX).kind, Kind::Other);
     }
 
     #[test]

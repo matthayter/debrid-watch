@@ -120,14 +120,15 @@ struct MagnetCard {
     ready: bool,
     /// Why the file list couldn't be loaded, for a ready magnet.
     files_error: Option<String>,
-    /// TV / Movie / Other, once the files are known.
+    /// TV / Movie / Music / Other, once the files are known.
     kind: Option<&'static str>,
-    /// The editable show name or movie title, for TV and movies not yet sent.
+    /// The editable show name, movie title or album folder, for TV, movies
+    /// and music not yet sent.
     media_name: Option<MediaName>,
     /// Distinct destination folders of the included files.
     destinations: Vec<String>,
     files: Vec<FileRow>,
-    /// TV or movie: the kinds that can be sent to aria2.
+    /// TV, movie or music: the kinds that can be sent to aria2.
     is_media: bool,
     /// Number of included files, which is what gets sent to aria2.
     send_count: usize,
@@ -390,6 +391,7 @@ impl MagnetCard {
         self.media_name = classification.detected_name.clone().map(|detected| MediaName {
             label: match classification.kind {
                 Kind::Movie => "Movie title",
+                Kind::Music => "Album folder",
                 _ => "Show name",
             },
             current: name_override.unwrap_or(&detected).to_string(),
@@ -403,7 +405,7 @@ impl MagnetCard {
     /// Fills in the kind, destinations and file rows from a classification.
     fn set_files(&mut self, magnet_name: &str, classification: Classification) {
         self.kind = Some(classification.kind.label());
-        self.is_media = matches!(classification.kind, Kind::Tv | Kind::Movie);
+        self.is_media = matches!(classification.kind, Kind::Tv | Kind::Movie | Kind::Music);
         let top_folder = format!("{magnet_name}/");
         let mut destinations = BTreeSet::new();
         self.files = classification
@@ -548,7 +550,7 @@ fn sent_summary(sent: &SentMagnet, downloads: &Downloads, now: i64) -> String {
     parts.join(" · ")
 }
 
-/// Sets or clears the show name / movie title used for one magnet.
+/// Sets or clears the show name / movie title / album folder used for one magnet.
 fn set_name(request: &Request, state: &AppState, id: u64) -> Response {
     let form = match post_input!(request, {
         name: Option<String>,
@@ -652,8 +654,8 @@ fn send_files(
         let name_override = overrides.get(&id).map(String::as_str);
         media::classify(&cached.magnet_name, &cached.files, &s.dest_prefix, name_override)
     };
-    if !matches!(classification.kind, Kind::Tv | Kind::Movie) {
-        return Err("Only TV and movie magnets can be sent.".to_string());
+    if !matches!(classification.kind, Kind::Tv | Kind::Movie | Kind::Music) {
+        return Err("Only TV, movie and music magnets can be sent.".to_string());
     }
     keep_selected(&mut classification, selected);
 

@@ -1,6 +1,6 @@
 # debrid-watch
 
-A small personal web server that shows the magnets on an [AllDebrid](https://alldebrid.com) account (all of them, 10 per page, plus a Latest tab of those added since startup), lists the files in each one, and works out where each file should be downloaded to (TV / movies / other). Once you've checked the destinations, one click sends a TV or movie magnet's files to an [aria2](https://aria2.github.io/) instance to download, and the page then shows their progress.
+A small personal web server that shows the magnets on an [AllDebrid](https://alldebrid.com) account (all of them, 10 per page, plus a Latest tab of those added since startup), lists the files in each one, and works out where each file should be downloaded to (TV / movies / music / other). Once you've checked the destinations, one click sends a TV, movie or music magnet's files to an [aria2](https://aria2.github.io/) instance to download, and the page then shows their progress.
 
 Everything is held in memory. Restarting the server clears the settings, cached file lists, name overrides and the record of what was sent to aria2.
 
@@ -78,7 +78,7 @@ templates/
 - `settings: Mutex<Settings>`: the API key, the AllDebrid username, the destination prefix, and the aria2 RPC URL and secret.
 - `since: i64`: magnets with `uploadDate >= since` count as new and show on the Latest tab.
 - `files: Mutex<HashMap<magnet id, CachedFiles>>`: the file-list cache (the magnet's name and its `Vec<MagnetFile>`). Each ready magnet's list is fetched only once.
-- `name_overrides: Mutex<HashMap<magnet id, String>>`: show names or movie titles set by the user.
+- `name_overrides: Mutex<HashMap<magnet id, String>>`: show names, movie titles or album folders set by the user.
 - `sends: Mutex<HashMap<magnet id, SendState>>`: magnets sent to aria2. `Sending` while a request is unlocking and adding; `Failed { error }` if nothing was added (it can be retried); `Sent(SentMagnet)` once added (until reset), holding the classification as it was when sent and each file's aria2 GID (or why aria2 refused it).
 
 The locks are held briefly, and never during an HTTP call to AllDebrid or aria2. A poisoned lock is recovered rather than unwrapped, since a half-finished update can't leave this state inconsistent.
@@ -122,10 +122,11 @@ The mocks keep everything in memory and make no network requests. Every call is 
 
 `classify(magnet_name, files, prefix, name_override) -> Classification { kind, detected_name, files: Vec<PlannedFile> }`. Each `PlannedFile` gets a `Decision`: either `Include { dest_dir, file_name }` or `Exclude { reason }`.
 
-1. **File facts.** Each file's extension decides its type (video, subtitle or other). A video is a *sample* if its name contains the word "sample" or it sits in a `Sample/` folder. An episode is found by looking for `S01E02` or `1x02` in the file name, then in each parent folder from the innermost out.
+1. **File facts.** Each file's extension decides its type (video, subtitle, audio, music extra (cover images, `.cue`, `.lrc`) or other). A video is a *sample* if its name contains the word "sample" or it sits in a `Sample/` folder. An episode is found by looking for `S01E02` or `1x02` in the file name, then in each parent folder from the innermost out.
 2. **Kind.**
    - **TV:** at least one non-sample video has an episode number.
    - **Movie:** non-sample videos, but none with an episode number.
+   - **Music:** no non-sample videos, and audio files make up more than half the magnet by size (so a game that comes with a soundtrack stays Other).
    - **Other:** everything else.
 3. **Destinations.**
    - **TV:** `{prefix}/tv/{Show}/Season_{NN}/{file}`.
@@ -138,6 +139,10 @@ The mocks keep everything in memory and make no network requests. Every call is 
      - The title comes from the magnet name, or else the largest video. It's cut at release info (`1080p`, `BluRay`, `x265` and so on), and the last year before that cut is kept.
      - Videos and subtitles are put in one folder, flattened. If two files have the same name, the second gets its parent folder name as a prefix.
      - Samples and other files are excluded.
+   - **Music:** `{prefix}/music/{Album}/{path inside the magnet's folder}`.
+     - The album folder name comes from the magnet name, cut at audio details (`Mp3`, `FLAC`, `320kbps` and so on). Leading `[tags]` are removed; dots only become spaces if the name has no spaces.
+     - The magnet's own top folder is replaced by the album folder; folders inside it (discs, or albums in a pack) are kept.
+     - Audio, cover images, cue sheets and lyrics are included; other files are excluded.
    - **Other:** `{prefix}/other/{original path}`. Nothing is excluded.
 4. **Name cleanup.** Leading `[Group]` tags and `www.site.org - ` prefixes are removed, and `.` and `_` become spaces. A trailing year becomes `(YYYY)`. User overrides are cleaned by `clean_name_override` so they're safe as one folder name.
 
@@ -160,7 +165,7 @@ Classification runs again on every render (it's cheap), so a change to the prefi
 `POST /magnets/{id}/send` works like this:
 
 1. Mark the magnet `Sending`, unless it's already `Sending` or `Sent`, so a double click or a second tab can't send it twice.
-2. Classify the cached files again with the current prefix and name, as the page showed them. Only TV and movies are sent, and only `Decision::Include` files that were ticked (the form's `file` fields; `media::keep_selected` excludes the rest as "unchecked").
+2. Classify the cached files again with the current prefix and name, as the page showed them. Only TV, movies and music are sent, and only `Decision::Include` files that were ticked (the form's `file` fields; `media::keep_selected` excludes the rest as "unchecked").
 3. Check aria2 with `aria2.getVersion`, so a wrong URL or secret doesn't use up unlock requests.
 4. Unlock each file's link, 100 ms apart to stay under AllDebrid's rate limit. If any unlock fails, stop and send nothing.
 5. Add them all to aria2 in one `system.multicall`.
