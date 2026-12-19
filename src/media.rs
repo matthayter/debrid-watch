@@ -232,9 +232,19 @@ static RELEASE_INFO_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// Turns `_` into spaces so that `\b` in the regexes sees word boundaries in
+/// names such as `Show_2023_S01E01_1080p`. Byte offsets are unchanged, so
+/// match positions can be used to slice the original text.
+fn spaced(text: &str) -> String {
+    text.replace('_', " ")
+}
+
 /// Finds an episode number in `text`, returning the season and the text before it.
 fn find_episode(text: &str) -> Option<(u32, &str)> {
-    let caps = SXXEXX_RE.captures(text).or_else(|| NXNN_RE.captures(text))?;
+    let spaced = spaced(text);
+    let caps = SXXEXX_RE
+        .captures(&spaced)
+        .or_else(|| NXNN_RE.captures(&spaced))?;
     let season = caps[1].parse().ok()?;
     let start = caps.get(0)?.start();
     Some((season, &text[..start]))
@@ -245,7 +255,7 @@ fn find_episode(text: &str) -> Option<(u32, &str)> {
 fn show_name_from(text: &str) -> Option<String> {
     let before = find_episode(text)
         .map(|(_, before)| before)
-        .or_else(|| SEASON_RE.find(text).map(|m| &text[..m.start()]))?;
+        .or_else(|| SEASON_RE.find(&spaced(text)).map(|m| &text[..m.start()]))?;
     clean_show_name(before)
 }
 
@@ -284,7 +294,7 @@ fn movie_title(release: &str) -> Option<String> {
     } else {
         release
     };
-    let release = LEADING_TAGS_RE.replace(release, "");
+    let release = spaced(&LEADING_TAGS_RE.replace(release, ""));
     let cut = match RELEASE_INFO_RE.find(&release) {
         Some(m) => &release[..m.start()],
         None => &release[..],
@@ -711,6 +721,25 @@ mod tests {
                 "EXCLUDED: subtitle not matched to an episode",
             ]
         );
+    }
+
+    #[test]
+    fn underscores_as_separators() {
+        let folder = "When I Fly Towards You (2023)";
+        let ep1 = "When_I_Fly_Towards_You_2023_S01E01_1080p_AV1_EAC3_Multi-Subs_WEB-DL_NF.mkv";
+        let ep2 = "When_I_Fly_Towards_You_2023_S01E02_1080p_AV1_EAC3_Multi-Subs_WEB-DL_NF.mkv";
+        let c = plan(
+            folder,
+            &files(&[&format!("{folder}/{ep1}"), &format!("{folder}/{ep2}")]),
+            PREFIX,
+        );
+        assert_eq!(c.kind, Kind::Tv);
+        assert_eq!(c.detected_name.as_deref(), Some("When I Fly Towards You (2023)"));
+        let dir = "/downloads/tv/When I Fly Towards You (2023)/Season_01";
+        assert_eq!(dests(&c), [format!("{dir}/{ep1}"), format!("{dir}/{ep2}")]);
+
+        assert_eq!(show_name_from("Some_Show_S02_1080p").unwrap(), "Some Show");
+        assert_eq!(movie_title("Some_Movie_2020_1080p_WEB-DL.mkv").unwrap(), "Some Movie (2020)");
     }
 
     #[test]
