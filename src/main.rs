@@ -23,6 +23,8 @@ pub struct AppState {
     pub since: i64,
     /// File lists of ready magnets, by magnet ID. Fetched once per magnet.
     pub files: Mutex<HashMap<u64, CachedFiles>>,
+    /// Kinds (TV / movie / music) forced by the user, by magnet ID.
+    pub kind_overrides: Mutex<HashMap<u64, media::Kind>>,
     /// Show names / movie titles set by the user, by magnet ID.
     pub name_overrides: Mutex<HashMap<u64, String>>,
     /// Magnets sent (or being sent) to aria2, by magnet ID.
@@ -112,6 +114,7 @@ fn main() {
         settings: Mutex::new(settings),
         since,
         files: Mutex::new(HashMap::new()),
+        kind_overrides: Mutex::new(HashMap::new()),
         name_overrides: Mutex::new(HashMap::new()),
         sends: Mutex::new(HashMap::new()),
     });

@@ -49,6 +49,25 @@
     {% else if let Some(error) = m.files_error %}
       <div class="notice error">Could not load the file list: {{ error }}</div>
     {% else %}
+      {% if let Some(k) = m.kind_choice %}
+        <form method="post" action="/magnets/{{ m.id }}/kind" class="name-form">
+          <input type="hidden" name="back" value="{{ back }}">
+          <label for="kind-{{ m.id }}">Type</label>
+          <div class="name-row">
+            <select id="kind-{{ m.id }}" name="kind" required>
+              {% if k.other %}<option value="" selected disabled>Other</option>{% endif %}
+              {% for (label, current) in k.options %}
+                <option{% if *current %} selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+            <button type="submit" name="action" value="save">Save</button>
+            {% if k.overridden %}
+              <button type="submit" name="action" value="reset" class="secondary" formnovalidate>Reset</button>
+            {% endif %}
+          </div>
+          {% if k.overridden %}<div class="hint">Changed by you. Detected as {{ k.detected }}.</div>{% endif %}
+        </form>
+      {% endif %}
       {% if let Some(n) = m.media_name %}
         <form method="post" action="/magnets/{{ m.id }}/name" class="name-form">
           <input type="hidden" name="back" value="{{ back }}">

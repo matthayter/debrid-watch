@@ -31,6 +31,7 @@ pub fn handle(request: &Request, state: &AppState) -> Response {
         (GET) ["/settings"] => { settings_page(request, state) },
         (POST) ["/settings"] => { save_settings(request, state) },
         (POST) ["/magnets/{id}/name", id: u64] => { set_name(request, state, id) },
+        (POST) ["/magnets/{id}/kind", id: u64] => { set_kind(request, state, id) },
         (POST) ["/magnets/{id}/send", id: u64] => { send_magnet(request, state, id) },
         (POST) ["/magnets/{id}/reset", id: u64] => { reset_send(request, state, id) },
         _ => Response::empty_404()
@@ -122,6 +123,8 @@ struct MagnetCard {
     files_error: Option<String>,
     /// TV / Movie / Music / Other, once the files are known.
     kind: Option<&'static str>,
+    /// The type picker, for magnets with files that aren't sent.
+    kind_choice: Option<KindChoice>,
     /// The editable show name, movie title or album folder, for TV, movies
     /// and music not yet sent.
     media_name: Option<MediaName>,
@@ -140,6 +143,16 @@ struct MagnetCard {
     send_error: Option<String>,
     /// Summary of what was sent and how the downloads are doing.
     sent: Option<String>,
+}
+
+struct KindChoice {
+    /// Label of each kind that can be picked, and whether it's the current one.
+    options: Vec<(&'static str, bool)>,
+    /// Detected as other and not overridden, so no option is current.
+    other: bool,
+    /// Label of the kind detection picked.
+    detected: &'static str,
+    overridden: bool,
 }
 
 struct MediaName {
@@ -222,6 +235,7 @@ fn magnets_page(request: &Request, state: &AppState, view: View) -> Response {
     page.aria2_error = aria2_error;
 
     let cache = lock(&state.files);
+    let kind_overrides = lock(&state.kind_overrides);
     let overrides = lock(&state.name_overrides);
     let sends = lock(&state.sends);
     page.magnets = magnets
@@ -229,9 +243,10 @@ fn magnets_page(request: &Request, state: &AppState, view: View) -> Response {
         .map(|m| {
             let files = cache.get(&m.id).map(|c| c.files.as_slice());
             let error = file_errors.get(&m.id).cloned();
+            let kind_override = kind_overrides.get(&m.id).copied();
             let name_override = overrides.get(&m.id).map(String::as_str);
             let send = sends.get(&m.id);
-            let mut card = magnet_card(m, files, error, name_override, &s.dest_prefix, now);
+            let mut card = magnet_card(m, files, error, kind_override, name_override, &s.dest_prefix, now);
             if card.ready {
                 add_send_info(&mut card, m, send, &downloads, now);
             }
@@ -240,6 +255,7 @@ fn magnets_page(request: &Request, state: &AppState, view: View) -> Response {
         .collect();
     drop(sends);
     drop(overrides);
+    drop(kind_overrides);
     drop(cache);
 
     render(&page)
@@ -341,6 +357,7 @@ fn magnet_card(
     m: &Magnet,
     files: Option<&[MagnetFile]>,
     files_error: Option<String>,
+    kind_override: Option<Kind>,
     name_override: Option<&str>,
     prefix: &str,
     now: i64,
@@ -362,6 +379,7 @@ fn magnet_card(
         ready: m.is_ready(),
         files_error,
         kind: None,
+        kind_choice: None,
         media_name: None,
         destinations: Vec::new(),
         files: Vec::new(),
@@ -372,7 +390,7 @@ fn magnet_card(
         send_error: None,
         sent: None,
     }
-    .with_files(m, files, name_override, prefix)
+    .with_files(m, files, kind_override, name_override, prefix)
 }
 
 impl MagnetCard {
@@ -381,13 +399,25 @@ impl MagnetCard {
         mut self,
         m: &Magnet,
         files: Option<&[MagnetFile]>,
+        kind_override: Option<Kind>,
         name_override: Option<&str>,
         prefix: &str,
     ) -> Self {
         let Some(files) = files.filter(|_| m.is_ready()) else {
             return self;
         };
-        let classification = media::classify(&m.filename, files, prefix, name_override);
+        let classification =
+            media::classify(&m.filename, files, prefix, kind_override, name_override);
+        let detected = media::detect_kind(files);
+        self.kind_choice = Some(KindChoice {
+            options: Kind::CHOOSABLE
+                .iter()
+                .map(|k| (k.label(), *k == classification.kind))
+                .collect(),
+            other: classification.kind == Kind::Other,
+            detected: detected.label(),
+            overridden: kind_override.is_some_and(|k| k != detected),
+        });
         self.media_name = classification.detected_name.clone().map(|detected| MediaName {
             label: match classification.kind {
                 Kind::Movie => "Movie title",
@@ -469,10 +499,12 @@ fn add_send_info(
         Some(SendState::Sending) => {
             card.sending = true;
             card.media_name = None;
+            card.kind_choice = None;
         }
         Some(SendState::Sent(sent)) => {
             // Show the destinations as sent, not as they'd be now.
             card.media_name = None;
+            card.kind_choice = None;
             card.set_files(&m.filename, sent.classification.clone());
             for (row, planned) in card.files.iter_mut().zip(&sent.classification.files) {
                 if let Some(result) = sent.results.get(&planned.file.path) {
@@ -548,6 +580,50 @@ fn sent_summary(sent: &SentMagnet, downloads: &Downloads, now: i64) -> String {
         parts.push(format!("{refused} {} refused by aria2", plural(refused, "file")));
     }
     parts.join(" · ")
+}
+
+/// Forces one magnet to be treated as TV, a movie or music, or goes back to
+/// the detected kind. Changing the kind clears the name override, since a
+/// show name, movie title and album folder aren't interchangeable.
+fn set_kind(request: &Request, state: &AppState, id: u64) -> Response {
+    let form = match post_input!(request, {
+        kind: Option<String>,
+        action: Option<String>,
+        back: Option<String>,
+    }) {
+        Ok(form) => form,
+        Err(_) => return Response::text("Bad form data").with_status_code(400),
+    };
+    let picked = match form.action.as_deref() {
+        Some("reset") => None,
+        _ => match form.kind.as_deref().map(Kind::from_label) {
+            Some(Some(kind)) => Some(kind),
+            _ => return Response::text("Unknown type").with_status_code(400),
+        },
+    };
+    // Picking the detected kind is the same as no override.
+    let detected = lock(&state.files)
+        .get(&id)
+        .map(|cached| media::detect_kind(&cached.files));
+    let picked = picked.filter(|&k| Some(k) != detected);
+
+    let mut overrides = lock(&state.kind_overrides);
+    let before = overrides.get(&id).copied();
+    match picked {
+        Some(kind) => {
+            log::info!("magnet {id}: type set to {}", kind.label());
+            overrides.insert(id, kind);
+        }
+        None => {
+            log::info!("magnet {id}: type reset to detected");
+            overrides.remove(&id);
+        }
+    }
+    drop(overrides);
+    if before != picked && lock(&state.name_overrides).remove(&id).is_some() {
+        log::info!("magnet {id}: name reset to detected, as the type changed");
+    }
+    back_to_card(form.back.as_deref(), id)
 }
 
 /// Sets or clears the show name / movie title / album folder used for one magnet.
@@ -650,9 +726,16 @@ fn send_files(
         let cached = cache
             .get(&id)
             .ok_or("The file list isn't loaded. Reload the page and try again.")?;
+        let kind_override = lock(&state.kind_overrides).get(&id).copied();
         let overrides = lock(&state.name_overrides);
         let name_override = overrides.get(&id).map(String::as_str);
-        media::classify(&cached.magnet_name, &cached.files, &s.dest_prefix, name_override)
+        media::classify(
+            &cached.magnet_name,
+            &cached.files,
+            &s.dest_prefix,
+            kind_override,
+            name_override,
+        )
     };
     if !matches!(classification.kind, Kind::Tv | Kind::Movie | Kind::Music) {
         return Err("Only TV, movie and music magnets can be sent.".to_string());
