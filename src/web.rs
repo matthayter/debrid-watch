@@ -66,6 +66,8 @@ struct MagnetsTemplate {
     /// Why download progress couldn't be fetched from aria2.
     aria2_error: Option<String>,
     magnets: Vec<MagnetCard>,
+    /// What's in the search box, trimmed; empty when not searching.
+    query: String,
 }
 
 struct Pager {
@@ -82,14 +84,14 @@ struct Pager {
 
 impl Pager {
     /// Page `requested` of `total` items, clamped to the pages that exist.
-    fn new(total: usize, requested: usize, size: usize) -> Self {
+    fn new(total: usize, requested: usize, size: usize, query: &str) -> Self {
         let pages = total.div_ceil(size).max(1);
         let page = requested.clamp(1, pages);
         let start = (page - 1) * size;
         Pager {
             page,
-            prev: (page > 1).then(|| page_path(page - 1)),
-            next: (page < pages).then(|| page_path(page + 1)),
+            prev: (page > 1).then(|| page_path(page - 1, query)),
+            next: (page < pages).then(|| page_path(page + 1, query)),
             first: (start + 1).min(total),
             last: (start + size).min(total),
             total,
@@ -102,13 +104,55 @@ impl Pager {
     }
 }
 
-/// Path of a page of the home list.
-fn page_path(page: usize) -> String {
-    if page <= 1 {
+/// Path of a page of the home list, keeping the search if there is one.
+fn page_path(page: usize, query: &str) -> String {
+    let mut params = Vec::new();
+    if !query.is_empty() {
+        params.push(format!("q={}", url_encode(query)));
+    }
+    if page > 1 {
+        params.push(format!("page={page}"));
+    }
+    if params.is_empty() {
         "/".to_string()
     } else {
-        format!("/?page={page}")
+        format!("/?{}", params.join("&"))
     }
+}
+
+/// Path of the Latest tab, keeping the search if there is one.
+fn latest_path(query: &str) -> String {
+    if query.is_empty() {
+        "/latest".to_string()
+    } else {
+        format!("/latest?q={}", url_encode(query))
+    }
+}
+
+/// Percent-encodes all but unreserved characters, for a query string value.
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Whether a magnet name matches a search: each word of the query appears in
+/// the name, ignoring case and punctuation, so `when i fly` matches
+/// `When_I_Fly_Towards_You`.
+fn matches_search(name: &str, query: &str) -> bool {
+    let words = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect::<String>()
+            .to_lowercase()
+    };
+    let name = words(name);
+    words(query).split_whitespace().all(|w| name.contains(w))
 }
 
 struct MagnetCard {
@@ -191,12 +235,13 @@ fn magnets_page(request: &Request, state: &AppState, view: View) -> Response {
         .get_param("page")
         .and_then(|p| p.parse().ok())
         .unwrap_or(1);
+    let query = request.get_param("q").unwrap_or_default().trim().to_string();
 
     let mut page = MagnetsTemplate {
         latest: view == View::Latest,
         back: match view {
-            View::All => page_path(requested_page),
-            View::Latest => "/latest".to_string(),
+            View::All => page_path(requested_page, &query),
+            View::Latest => latest_path(&query),
         },
         has_api_key: s.alldebrid_api_key.is_some(),
         error: None,
@@ -205,6 +250,7 @@ fn magnets_page(request: &Request, state: &AppState, view: View) -> Response {
         aria2_configured: s.aria2_url.is_some(),
         aria2_error: None,
         magnets: Vec::new(),
+        query: query.clone(),
     };
     let Some(key) = &s.alldebrid_api_key else {
         return render(&page);
@@ -220,11 +266,15 @@ fn magnets_page(request: &Request, state: &AppState, view: View) -> Response {
     };
     // Newest first; the ID breaks ties so pages don't shuffle between loads.
     magnets.sort_by_key(|m| std::cmp::Reverse((m.upload_date, m.id)));
+    // AllDebrid can't search, so filter the full list here.
+    if !query.is_empty() {
+        magnets.retain(|m| matches_search(&m.filename, &query));
+    }
     match view {
         View::All => {
-            let pager = Pager::new(magnets.len(), requested_page, PAGE_SIZE);
+            let pager = Pager::new(magnets.len(), requested_page, PAGE_SIZE, &query);
             magnets = magnets.drain(pager.range()).collect();
-            page.back = page_path(pager.page);
+            page.back = page_path(pager.page, &query);
             page.pager = Some(pager);
         }
         View::Latest => magnets.retain(|m| m.upload_date >= state.since),
@@ -1057,22 +1107,45 @@ mod tests {
     }
 
     #[test]
+    fn search_matches_every_word_ignoring_case_and_punctuation() {
+        let name = "When_I_Fly_Towards_You_2023_S01E01_1080p.mkv";
+        assert!(matches_search(name, "when i fly"));
+        assert!(matches_search(name, "  FLY   2023 "));
+        assert!(matches_search(name, "towards.you"));
+        assert!(matches_search(name, "s01e01"));
+        assert!(!matches_search(name, "fly away"));
+        assert!(matches_search("Taylor Swift - Red (Taylor's Version)", "taylor's red"));
+        assert!(matches_search("Anything", ""));
+    }
+
+    #[test]
+    fn search_is_kept_in_page_links() {
+        assert_eq!(page_path(1, ""), "/");
+        assert_eq!(page_path(2, "dune part"), "/?q=dune%20part&page=2");
+        assert_eq!(page_path(1, "a&b=c#d"), "/?q=a%26b%3Dc%23d");
+        assert_eq!(latest_path(""), "/latest");
+        assert_eq!(latest_path("é"), "/latest?q=%C3%A9");
+        let p = Pager::new(25, 2, 10, "x y");
+        assert_eq!((p.prev.as_deref(), p.next.as_deref()), (Some("/?q=x%20y"), Some("/?q=x%20y&page=3")));
+    }
+
+    #[test]
     fn pages() {
         let link = |s: &str| Some(s.to_string());
-        let p = Pager::new(25, 1, 10);
+        let p = Pager::new(25, 1, 10, "");
         assert_eq!((p.first, p.last, p.range()), (1, 10, 0..10));
         assert_eq!((p.page, p.prev, p.next), (1, None, link("/?page=2")));
-        let p = Pager::new(25, 2, 10);
+        let p = Pager::new(25, 2, 10, "");
         assert_eq!((p.prev, p.next), (link("/"), link("/?page=3")));
-        let p = Pager::new(25, 3, 10);
+        let p = Pager::new(25, 3, 10, "");
         assert_eq!((p.first, p.last, p.range()), (21, 25, 20..25));
         assert_eq!((p.page, p.prev, p.next), (3, link("/?page=2"), None));
-        let p = Pager::new(20, 2, 10);
+        let p = Pager::new(20, 2, 10, "");
         assert_eq!((p.next, p.first, p.last), (None, 11, 20));
         // Out-of-range pages show the nearest one.
-        assert_eq!(Pager::new(25, 9, 10).page, 3);
-        assert_eq!(Pager::new(25, 0, 10).page, 1);
-        let p = Pager::new(0, 1, 10);
+        assert_eq!(Pager::new(25, 9, 10, "").page, 3);
+        assert_eq!(Pager::new(25, 0, 10, "").page, 1);
+        let p = Pager::new(0, 1, 10, "");
         assert_eq!((p.first, p.last, p.range()), (0, 0, 0..0));
         assert_eq!((p.page, p.prev, p.next), (1, None, None));
     }

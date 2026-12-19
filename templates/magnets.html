@@ -13,6 +13,15 @@
   </div>
 {% else if let Some(error) = error %}
   <div class="notice error">Could not load magnets: {{ error }}</div>
+{% else %}
+<form method="get" action="{% if latest %}/latest{% else %}/{% endif %}" class="search-form" role="search">
+  <input type="search" name="q" value="{{ query }}" placeholder="Search magnet names" aria-label="Search magnet names">
+  <button type="submit">Search</button>
+  {% if !query.is_empty() %}<a href="{% if latest %}/latest{% else %}/{% endif %}">Clear</a>{% endif %}
+</form>
+
+{% if magnets.is_empty() && !query.is_empty() %}
+  <div class="card muted">No magnets match “{{ query }}”.</div>
 {% else if magnets.is_empty() %}
   {% if latest %}
     <div class="card muted">No new magnets yet (watching since {{ since_ago }}). Reload this page to check again.</div>
@@ -21,9 +30,9 @@
   {% endif %}
 {% else %}
   {% if latest %}
-    <p class="muted">Magnets added since watching started ({{ since_ago }}), newest first.</p>
+    <p class="muted">Magnets added since watching started ({{ since_ago }}){% if !query.is_empty() %} matching “{{ query }}”{% endif %}, newest first.</p>
   {% else %}
-    <p class="muted">Every magnet on the AllDebrid account, newest first.</p>
+    <p class="muted">{% if query.is_empty() %}Every magnet on the AllDebrid account{% else %}Magnets matching “{{ query }}”{% endif %}, newest first.</p>
   {% endif %}
   {% include "pager.html" %}
   {% if let Some(e) = aria2_error %}
@@ -224,5 +233,6 @@
     });
   </script>
 
+{% endif %}
 {% endif %}
 {% endblock %}

@@ -43,7 +43,10 @@
     .status.error { color: var(--err); }
     .status.active { color: var(--warn); }
     label { display: block; font-weight: 500; margin-bottom: 6px; }
-    input[type=password], input[type=text], select {
+    .search-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
+    .search-form input { flex: 1 1 240px; width: auto; }
+    .search-form button { margin: 0; }
+    input[type=password], input[type=text], input[type=search], select {
       width: 100%; padding: 8px 10px; font: inherit; color: var(--fg);
       background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
     button { margin-top: 12px; padding: 8px 16px; font: inherit; border: 0; border-radius: 6px;
